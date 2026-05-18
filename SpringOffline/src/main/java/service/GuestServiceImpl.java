@@ -1,0 +1,315 @@
+package service;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import javax.validation.Valid;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
+
+import common.Action;
+import common.AllergyUtil;
+import common.ApplicationException;
+import common.CSVDownload;
+import common.CSVUpload;
+import common.ErrorCode;
+import common.ThrowExcepFunction;
+import common.Util;
+import model.Allergy;
+import model.CSVGuest;
+import model.Combi;
+import model.Guest;
+import model.GuestDTO;
+import model.Paginated;
+import repository.GuestMapper;
+
+@Service
+public class GuestServiceImpl implements GuestService {
+	
+	@Autowired
+	private GuestMapper guestMapper;
+	
+	@Autowired
+	private AllergyUtil agyUtil;
+
+	ThrowExcepFunction<Guest,GuestDTO> gstTogstDtoFunc = gst->{
+		GuestDTO gstDto = new GuestDTO();
+		List<Allergy>allergyInfo = new ArrayList<>();
+		gstDto.setGuestId(gst.getGuestId());
+		gstDto.setGuestName(gst.getGuestName());
+		gstDto.setMailAddress(gst.getMailAddress());
+		gstDto.setPrecaution(gst.getPrecaution());
+		if(gst.isAttendance()) {
+			gstDto.setAttendance("出");
+		}
+		else {
+			gstDto.setAttendance("欠");
+		}
+		if(gst.isAnsFlg()) {
+			gstDto.setAnsFlg("有");
+		}
+		else {
+			gstDto.setAnsFlg("無");
+		}
+		allergyInfo = gst.getAllergyInfo();
+		gstDto.setAllergyInfo(allergyInfo);
+		return gstDto;
+	};
+	ThrowExcepFunction<GuestDTO,Guest> gstDtoTogstFunc = gstDto->{
+		Guest gst = new Guest();
+		Integer guestId = Optional.ofNullable(guestMapper.count()).map(s->s+1).orElse(1);
+		gst.setGuestId(guestId);
+		gst.setGuestName(gstDto.getGuestName());
+		gst.setMailAddress(gstDto.getMailAddress());
+		gst.setPrecaution(gstDto.getPrecaution());
+		gst.setAnsFlg(false);
+		gst.setDeleteFlg(false);
+		if(gstDto.getAttendance().equals("出")) {
+			gst.setAttendance(true);
+		}
+		else {
+			gst.setAttendance(false);
+		}
+		return gst;
+	};
+	
+	@Override
+	public List<GuestDTO> findAll(String selectWeddingId) {
+		List<GuestDTO> guestDTOList = new ArrayList<>();
+		List<Guest> guestList = new ArrayList<>();
+		Integer weddingId = Integer.parseInt(selectWeddingId);
+		guestList = guestMapper.findByWeddingId(weddingId);
+		if(guestList.isEmpty()) {
+			return null;
+		}
+		
+		for(Guest gst : guestList) {
+			GuestDTO gstDto = new GuestDTO();
+			gstDto = gstTogstDtoFunc.apply(gst);
+			guestDTOList.add(gstDto);
+		}
+		return guestDTOList;
+	}
+
+	@Override
+	public Paginated<GuestDTO> sort(String page, String sort, String selectWeddingId) {
+		List<GuestDTO>guestList = findAll(selectWeddingId);
+		String[] getSortAction=new String[2];
+		Comparator<GuestDTO> comparator = null;
+		if(sort!=null){
+			getSortAction = sort.split(",");
+		}else {
+			throw new ApplicationException(ErrorCode.INVALID_INPUT);
+		}
+		String sortAction=getSortAction[0];
+		String attribute=getSortAction[1];
+		switch(attribute) {
+		case "guestId":
+			comparator = Comparator.comparing(gst->gst.getGuestId(), Comparator.nullsLast((a,b)->a.compareTo(b))); 
+			break;
+		case "guestName":
+			comparator = Comparator.comparing(gst->gst.getGuestName(), Comparator.nullsLast((a,b)->a.compareTo(b))); 
+			break;
+		case "mailAddress":
+			comparator = Comparator.comparing(gst->gst.getMailAddress(), Comparator.nullsLast((a,b)->a.compareTo(b))); 
+			break;
+		case "attendance":
+			comparator = Comparator.comparing(gst->gst.getAttendance(), Comparator.nullsLast((a,b)->a.compareTo(b))); 
+			break;
+		case "ansFlg":
+			comparator = Comparator.comparing(gst->gst.getAnsFlg(), Comparator.nullsLast((a,b)->a.compareTo(b))); 
+			break;
+		default:
+			throw new ApplicationException(ErrorCode.INVALID_INPUT);
+		}
+		if("DESC".equals(sortAction)) {
+			comparator=comparator.reversed();
+		}
+		guestList=Util.sort(guestList, comparator);
+		return Util.pagenation(guestList, page);
+	}
+
+	@Override
+	public Paginated<GuestDTO> search(String page, String search, String selectWeddingId) {
+		List<GuestDTO>guestList = findAll(selectWeddingId);
+		String[] getFilterAction=new String[2];
+		if(search!=null){
+			getFilterAction = search.split(",");
+		}else {
+			throw new ApplicationException(ErrorCode.INVALID_INPUT);
+		}
+		String entryValue=getFilterAction[0].replaceAll("\\u3000| ","").toUpperCase();
+		String attribute=getFilterAction[1];
+		Function<GuestDTO,String> func = null;
+		switch(attribute) {
+		case "guestName":
+			func=wed->wed.getGuestName();
+			break;
+		default:
+			throw new ApplicationException(ErrorCode.INVALID_INPUT);
+		}
+		guestList=Util.search(guestList, entryValue,func);
+		if(guestList.isEmpty()) {
+			guestList = findAll(selectWeddingId);
+		}
+		return Util.pagenation(guestList, page);
+	}
+
+	@Override
+	public Combi<Paginated<GuestDTO>> selectGuest(String page, String actionParam, String checkedId,
+			String selectWeddingId) {
+		List<GuestDTO> guestList = findAll(selectWeddingId);
+		Action action=null;
+    	String nextForm=null;
+    	
+		action = Action.form(actionParam);
+		switch(action) {
+		case REGISTER_FORM:
+			nextForm = "guestRegister";
+			break;
+		case UPDATE_FORM:
+			Optional.ofNullable(checkedId)
+					.orElseThrow(()->new ApplicationException(ErrorCode.CHOOSE_ONLY_ONE));
+			nextForm = "guestUpdate";
+			break;
+		case DELETE_FORM:
+			Optional.ofNullable(checkedId)
+					.orElseThrow(()->new ApplicationException(ErrorCode.CHOOSE_ONLY_ONE));
+			nextForm = "guestDelete";
+			break;
+		case CSV_IMPORT_FORM:
+			nextForm = "csvImport";
+			break;
+		case MAIL_DISTRIBUTION_FORM:
+			nextForm = "mailDistibution";
+			break;
+		default:
+			break;
+		}
+		
+		Paginated<GuestDTO> pagenated = Util.pagenation(guestList, page);
+		return new Combi<Paginated<GuestDTO>>(nextForm,pagenated);
+	}
+
+	@Override
+	public @Valid GuestDTO register(@Valid GuestDTO gstDto,String selectWeddingId) {
+		Integer weddingId = Integer.parseInt(selectWeddingId);
+		Guest gst = gstDtoTogstFunc.apply(gstDto);
+		gst.setWeddingId(weddingId);
+		guestMapper.insert(gst);
+		Integer guestId = Optional.ofNullable(guestMapper.count()).orElse(1);
+		gst = guestMapper.findByGuestId(guestId);
+		gstDto = gstTogstDtoFunc.apply(gst);
+		return gstDto;
+	}
+	
+	@Override
+	public Paginated<GuestDTO> registerMultiple(@Valid List<GuestDTO> guestList,String selectWeddingId) {
+		Integer weddingId = Integer.parseInt(selectWeddingId);
+		for(GuestDTO gstDto : guestList) {
+			Guest gst = gstDtoTogstFunc.apply(gstDto);
+			gst.setWeddingId(weddingId);
+			guestMapper.insert(gst);
+		}
+		return Util.pagenation(guestList, null);
+	}
+	
+	@Override
+	public void registerAllergy(GuestDTO gstDto){
+		agyUtil.allergyOperation(gstDto.getAllergyInfo(), gstDto.getGuestId());
+		Guest guest=guestMapper.findByGuestId(gstDto.getGuestId());
+		guest.setAnsFlg(true);
+		guest.setPrecaution(gstDto.getPrecaution());
+		guestMapper.update(guest);
+	}
+
+	@Override
+	public Object update(String checkedId, String selectWeddingId,@Valid GuestDTO gstDto) {
+		Guest gst = new Guest();
+		Integer guestId = Integer.parseInt(checkedId);
+		gst.setGuestId(guestId);
+		Integer weddingId = Integer.parseInt(selectWeddingId);
+		gst.setWeddingId(weddingId);
+		gst.setGuestName(gstDto.getGuestName());
+		gst.setMailAddress(gstDto.getMailAddress());
+		gst.setPrecaution(gstDto.getPrecaution());
+		if(gstDto.getAttendance().equals("attendance")) {
+			gst.setAttendance(true);
+		}
+		else {
+			gst.setAttendance(false);
+		}
+		guestMapper.update(gst);
+		
+		//アレルギー情報更新
+		agyUtil.allergyOperation(gstDto.getAllergyInfo(),guestId);
+		//ゲストアレルギー付与
+		gst = guestMapper.findByGuestId(guestId);
+		gstDto = gstTogstDtoFunc.apply(gst);
+		return gstDto;
+	}
+
+	@Override
+	public void delete(String checkedId) {
+		Integer guestId = Integer.parseInt(checkedId);
+		guestMapper.delete(guestId);
+	}
+
+	@Override
+	public byte[] exportCsv(String selectWeddingId) {
+		List<GuestDTO> guestList = findAll(selectWeddingId);
+		if(guestList.isEmpty()) {
+			throw new ApplicationException(ErrorCode.LIST_IS_EMPTY);
+		}
+	    List<CSVGuest> csvList = guestList.stream().map(
+	        e -> new CSVGuest(e)
+	    ).collect(Collectors.toList());
+		return CSVDownload.getCsvFile(csvList,CSVGuest.class);
+	}
+
+	@Override
+	public Combi<List<GuestDTO>> importCsv(MultipartFile file, String selectWeddingId) {
+		List<CSVGuest> csvBeforeList = CSVUpload.csvUpload(file,CSVGuest.class);
+		List<GuestDTO> csvList = new ArrayList<>();
+		//加工処理
+		for(CSVGuest e : csvBeforeList) {
+			csvList.add(new GuestDTO(e));
+		}
+		
+		List<GuestDTO> guestList = findAll(selectWeddingId);
+		
+		int updateCnt = 0;
+		int csvMaxId = csvList.stream()
+		        .map(GuestDTO::getGuestId)
+		        .max(Integer::compare)
+		        .orElse(0);
+		int newguestId=Math.max(guestMapper.count(),csvMaxId)+1;
+		Set<Integer> usedGuestIds = guestList.stream()
+										.map(GuestDTO::getGuestId)
+										.collect(Collectors.toSet());
+		for (GuestDTO guest : csvList) {
+		    Integer guestId = guest.getGuestId();
+		    if (usedGuestIds.contains(guestId)) {
+		    	guest.setGuestId(newguestId);
+		    	usedGuestIds.add(newguestId);
+		        updateCnt++;
+		        newguestId++;
+		    }
+		    else {
+		    	usedGuestIds.add(guestId);
+		    }
+		}
+		Combi<List<GuestDTO>>result = new Combi<>();
+		result.setKey(String.valueOf(updateCnt));
+		result.setData(csvList);
+		return result;
+	}
+
+}
